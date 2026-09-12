@@ -8,9 +8,11 @@ This work builds on the [DITTO](https://github.com/megagonlabs/ditto/tree/master
 ![prisem_system.png](prisem_system.png)
 
 ## Requirements
-Python 3.7.13 
-Torch 2.8.0
-The full list of dependencies can be found in [requirements_prisem.txt](requirements_prisem.txt).
+* Python 3.7.13 
+
+* Torch 2.8.0
+
+* The full list of dependencies can be found in [requirements_prisem.txt](requirements_prisem.txt).
 
 ## Quick Start
 To run an allocation:
