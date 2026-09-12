@@ -11,9 +11,8 @@ import argparse
 
 from .dataset import DittoDataset
 from torch.utils import data
-from transformers import AutoModel, AdamW, get_linear_schedule_with_warmup
+from transformers import AutoModel, get_linear_schedule_with_warmup
 from tensorboardX import SummaryWriter
-from apex import amp
 
 lm_mp = {'roberta': 'roberta-base',
          'distilbert': 'distilbert-base-uncased'}
@@ -105,7 +104,7 @@ def evaluate(model, iterator, threshold=None):
         return f1, best_th
 
 
-def train_step(train_iter, model, optimizer, scheduler, hp):
+def train_step(train_iter, model, optimizer, scheduler, scaler, hp):
     """Perform a single training step
 
     Args:
@@ -119,25 +118,28 @@ def train_step(train_iter, model, optimizer, scheduler, hp):
         None
     """
     criterion = nn.CrossEntropyLoss()
-    # criterion = nn.MSELoss()
+
     for i, batch in enumerate(train_iter):
-        optimizer.zero_grad()
+        optimizer.zero_grad(set_to_none=True)
 
-        if len(batch) == 2:
-            x, y = batch
-            prediction = model(x)
-        else:
-            x1, x2, y = batch
-            prediction = model(x1, x2)
+        with torch.autocast(
+            device_type="cuda",
+            dtype=torch.float16,
+            enabled=hp.fp16
+        ):
+            if len(batch) == 2:
+                x, y = batch
+                prediction = model(x)
+            else:
+                x1, x2, y = batch
+                prediction = model(x1, x2)
 
-        loss = criterion(prediction, y.to(model.device))
+            loss = criterion(prediction, y.to(model.device))
 
-        if hp.fp16:
-            with amp.scale_loss(loss, optimizer) as scaled_loss:
-                scaled_loss.backward()
-        else:
-            loss.backward()
-        optimizer.step()
+        scaler.scale(loss).backward()
+        scaler.step(optimizer)
+        scaler.update()
+
         scheduler.step()
         if i % 10 == 0: # monitoring
             print(f"step: {i}, loss: {loss.item()}")
@@ -181,11 +183,10 @@ def train(trainset, validset, testset, run_tag, hp):
     model = DittoModel(device=device,
                        lm=hp.lm,
                        alpha_aug=hp.alpha_aug)
-    model = model.cuda()
-    optimizer = AdamW(model.parameters(), lr=hp.lr)
+    model = model.to(device)
+    optimizer = optim.AdamW(model.parameters(), lr=hp.lr)
+    scaler = torch.amp.GradScaler("cuda", enabled=hp.fp16)
 
-    if hp.fp16:
-        model, optimizer = amp.initialize(model, optimizer, opt_level='O2')
     num_steps = (len(trainset) // hp.batch_size) * hp.n_epochs
     scheduler = get_linear_schedule_with_warmup(optimizer,
                                                 num_warmup_steps=0,
@@ -198,7 +199,7 @@ def train(trainset, validset, testset, run_tag, hp):
     for epoch in range(1, hp.n_epochs+1):
         # train
         model.train()
-        train_step(train_iter, model, optimizer, scheduler, hp)
+        train_step(train_iter, model, optimizer, scheduler, scaler, hp)
 
         # eval
         model.eval()

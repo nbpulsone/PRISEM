@@ -10,15 +10,15 @@
 #SBATCH -o ./logs/prisem_%j.out
 #SBATCH -e ./logs/prisem_%j.err
 
-# Main pipeline runs in the working Ditto environment.
-# Jellyfish is invoked later via run_jellyfish_worker.sh in the LLM env.
-# module load python/3.7.13/jz4yxoc
-# source ../../ditto/myenv/bin/activate
+module purge
+module load cuda/12.8.0/4fdo42o
+module load python/3.11.12/7vjddo3
+source ./prisem_env/bin/activate
 
 mkdir -p logs
 export PYTHONUNBUFFERED=1
 
-# Ensure the worker can find the HF token when it switches envs.
+# Load Hugging Face token for Jellyfish / Hugging Face model access.
 if [[ -z "${HUGGINGFACE_HUB_TOKEN:-}" ]]; then
   if [[ -f "$HOME/.hf" ]]; then
     export HUGGINGFACE_HUB_TOKEN="$(cat "$HOME/.hf")"
@@ -36,17 +36,16 @@ alloc="${3:-confidence}" # available allocations: uniform, conservative, greedy,
 # run the train and evaluation script
 echo "======== Running $alloc allocation ========"
 python train_eval_prisem.py \
-  --mode all \
   --task "$dataset" \
   --budget "$budget" \
   --allocation "$alloc" \
-  --methods sim,rf,ditto,jellyfish \
-  --costs sim:0,rf:1,ditto:2,jellyfish:3 \
+  --n_epochs 5 \
+  --methods sim,rf,ditto,llm \
+  --costs sim:0,rf:1,ditto:2,llm:3 \
   --save_model \
+  --lm distilbert \
   --hf_model NECOUDBFM/Jellyfish-8B \
   --hf_4bit \
-  --jellyfish_use_subprocess \
-  --jellyfish_runner ./run_jellyfish_worker.sh \
   --shuffle_inference \
   --output "allocation_${alloc}_${budget}.jsonl"
-echo "======== $ALLOC allocation completed ========"
+echo "======== $alloc allocation completed ========"
