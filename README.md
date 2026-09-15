@@ -16,10 +16,10 @@ This work builds on the [DITTO](https://github.com/megagonlabs/ditto/tree/master
 
 ## Quick Start
 To run an allocation:
-`./run_prisem <dataset> <budget> <allocation_method>`
+`./run_prisem.sh <dataset> <budget> <allocation_method>`
 
 For example:
-`./run_prisem wdc_all_medium 10000 confidence`
+`./run_prisem.sh wdc_all_medium 10000 confidence`
 
 The costs assigned to each method is the same as those described in the paper (Sim=0, RF=1, DITTO=2, Jellyfish=3). These can be modified in [run_prisem.sh](run_prisem.sh).
 
