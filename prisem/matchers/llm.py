@@ -12,8 +12,11 @@ from prisem.data_utils import PairExample, serialize_for_llm
 PROMPT_TEMPLATE = (
     "You are an entity matching system.\n"
     "Question: Do the two entity descriptions refer to the same real-world entity?\n"
-    "Answer with 'Yes' if they do and 'No' if they do not.\n\n"
+    "Return exactly one token: 'Yes' or 'No'.\n\n"
     "Entity A:\n{left}\n\nEntity B:\n{right}"
+    "Respond with exactly one word:"
+    "Yes or No"
+    "Do not provide reasoning or explanation."
 )
 
 JELLYFISH_PROMPT_TEMPLATE = (
@@ -54,7 +57,7 @@ def build_llm_ask(args) -> Callable[[str, str], str]:
 
         return ask_openai
 
-    from transformers import AutoModelForCausalLM, AutoTokenizer, BitsAndBytesConfig
+    from transformers import AutoModelForCausalLM, AutoTokenizer, BitsAndBytesConfig, AutoModelForImageTextToText
 
     torch_dtype = {"bfloat16": torch.bfloat16, "float16": torch.float16}.get(
         args.hf_dtype, torch.bfloat16
@@ -65,6 +68,8 @@ def build_llm_ask(args) -> Callable[[str, str], str]:
         bnb_4bit_quant_type="nf4",
         bnb_4bit_compute_dtype=torch_dtype,
     ) if args.hf_4bit else None
+    if "gpt-oss" in args.hf_model.lower():
+        quant = None
     hf_token = os.getenv(args.hf_token_env)
     auth = {"token": hf_token} if hf_token else {}
     tokenizer = AutoTokenizer.from_pretrained(args.hf_model, use_fast=True, **auth)
@@ -77,7 +82,17 @@ def build_llm_ask(args) -> Callable[[str, str], str]:
         quantization_config=quant,
         **auth,
     )
+    if "minimax-m3" in args.hf_model.lower():
+        model = AutoModelForImageTextToText.from_pretrained(
+        args.hf_model,
+        device_map=args.hf_device_map,
+        torch_dtype=torch_dtype,
+        quantization_config=quant,
+        **auth,
+        )
     model.eval()
+
+    print(f"Loaded HuggingFace model {args.hf_model} on device {model.device}.")
 
     def ask_hf(left: str, right: str) -> str:
         left_s = serialize_for_llm(left)
@@ -92,7 +107,7 @@ def build_llm_ask(args) -> Callable[[str, str], str]:
                 {"role": "system", "content": "You are an entity matching system."},
                 {"role": "user", "content": user},
             ]
-            text = tokenizer.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)
+            text = tokenizer.apply_chat_template(messages, tokenize=False, add_generation_prompt=True, enable_thinking=False)
         else:
             text = user
         inputs = tokenizer(text, return_tensors="pt").to(model.device)

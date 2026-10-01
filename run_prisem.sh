@@ -32,9 +32,11 @@ fi
 dataset="${1:-wdc_all_medium}"
 budget="${2:-10000}"
 alloc="${3:-confidence}" # available allocations: uniform, conservative, greedy, and confidence
+llm="${4:-NECOUDBFM/Jellyfish-8B}"
 
 # run the train and evaluation script
 echo "======== Running $alloc allocation ========"
+echo "llm model: $llm"
 python train_eval_prisem.py \
   --task "$dataset" \
   --budget "$budget" \
@@ -44,7 +46,7 @@ python train_eval_prisem.py \
   --costs sim:0,rf:1,ditto:2,llm:3 \
   --save_model \
   --lm distilbert \
-  --hf_model NECOUDBFM/Jellyfish-8B \
+  --hf_model "$llm" \
   --hf_4bit \
   --shuffle_inference \
   --output "allocation_${alloc}_${budget}.jsonl"
