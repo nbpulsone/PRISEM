@@ -27,3 +27,5 @@ requests==2.32.5
 PyYAML==6.0.2
 tqdm==4.67.1
 jsonlines>=4.0
+
+pynvml==13.0.1

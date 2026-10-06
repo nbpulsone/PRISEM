@@ -39,6 +39,7 @@ import random
 from typing import Dict
 import numpy as np
 import torch
+import pynvml
 
 from prisem.data_utils import read_ditto_file
 from prisem.eval_utils import binary_metrics, summarize_method
@@ -212,6 +213,13 @@ def build_parser() -> argparse.ArgumentParser:
 
     return parser
 
+def energy_summary(energy_readings):
+    print("=== Energy Summary ===")
+    print(f"Start: {energy_readings['start']/1000:.2f} J")
+    print(f"Post RF: {energy_readings['post_rf']/1000:.2f} J (Delta: {(energy_readings['post_rf'] - energy_readings['start'])/1000:.2f} J)")
+    print(f"Post PLM: {energy_readings['post_plm']/1000:.2f} J (Delta: {(energy_readings['post_plm'] - energy_readings['post_rf'])/1000:.2f} J)")
+    print(f"Post Inference: {energy_readings['post_inference']/1000:.2f} J (Delta: {(energy_readings['post_inference'] - energy_readings['post_plm'])/1000:.2f} J)")
+    print(f"Total Energy Consumed: {(energy_readings['post_inference'] - energy_readings['start'])/1000:.2f} J")
 
 def main() -> None:
     # intialize arguments, runtime, and dataset configuration
@@ -223,6 +231,12 @@ def main() -> None:
         hp.task, hp.lm, hp.da, hp.dk, hp.summarize, str(hp.size), hp.run_id
     )
     run_tag = run_tag.replace("/", "_")
+
+    # start energy measure
+    pynvml.nvmlInit()
+    handle = pynvml.nvmlDeviceGetHandleByIndex(0)
+    energy_readings = {'start': 0, 'post_rf': 0, 'post_plm': 0, 'post_inference': 0}
+    energy_readings['start'] = pynvml.nvmlDeviceGetTotalEnergyConsumption(handle)
 
     # train/load the random forrest entity matching model
     rf_model = None
@@ -247,19 +261,24 @@ def main() -> None:
                 print(f"Saved RF model to {hp.rf_model_path}", flush=True)
             print("...done!")
 
+    energy_readings['post_rf'] = pynvml.nvmlDeviceGetTotalEnergyConsumption(handle)
+
     # train the PLM using DITTO
     if "ditto" in hp.methods.split(","):
         print("=== Training Ditto ===", flush=True)
         train_ditto_model(config, run_tag, hp)
         print("...done!")
 
+    energy_readings['post_plm'] = pynvml.nvmlDeviceGetTotalEnergyConsumption(handle)
+
     # invoke the allocation and inference using the trained models
     print("=== Running allocation inference ===", flush=True)
     result = run_alloc_inference(hp, config, run_tag, rf_model, alloc=hp.allocation)
+    energy_readings['post_inference'] = pynvml.nvmlDeviceGetTotalEnergyConsumption(handle)
     print(json.dumps(result, indent=2), flush=True)
     write_jsonl(hp.output, result)
     print(f"Wrote allocation summary to {hp.output}", flush=True)
-
+    energy_summary(energy_readings)
 
 if __name__ == "__main__":
     main()
