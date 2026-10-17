@@ -4,6 +4,9 @@ import json
 import torch
 from typing import Dict, List, Optional, Tuple
 from prisem.data_utils import PairExample
+import pynvml
+import time
+import prisem.energy_utils as energy_utils
 # Ditto imports are kept exactly where the original script expected them.
 sys.path.insert(0, "Snippext_public")
 
@@ -133,21 +136,39 @@ def predict_ditto_pairs_with_probs(args, examples: List[PairExample], config: Op
     if config is None:
         config = load_task_config(args.task, args.configs)
 
+    torch.cuda.synchronize()
+    energy_utils.energy_info['pre_plm_inference'] = pynvml.nvmlDeviceGetTotalEnergyConsumption(energy_utils.dev_handle)
+    energy_utils.time_info['pre_plm_inference'] = time.time()
+
     model = _load_trained_ditto_model(args, config)
     threshold = _tune_ditto_threshold(args, config, model)
 
     lines = [f"{ex.left}\t{ex.right}\t{ex.label}" for ex in examples]
     dataset = DittoDataset(lines, max_len=args.max_len, lm=args.lm)
     iterator = torch_data.DataLoader(dataset=dataset, batch_size=max(1, args.batch_size * 16), shuffle=False, num_workers=0, collate_fn=DittoDataset.pad)
+    energy_utils.plm_batch_size = max(1, args.batch_size * 16)
+    print(f"args.batch_size: {args.batch_size}, actual batch size: {max(1, args.batch_size * 16)}")
+
+    torch.cuda.synchronize()
+    energy_utils.energy_info['post_plm_preprocessing'] = pynvml.nvmlDeviceGetTotalEnergyConsumption(energy_utils.dev_handle)
+    energy_utils.time_info['post_plm_preprocessing'] = time.time()
 
     probs = []
     with torch.no_grad():
         for x, _ in iterator:
+            torch.cuda.synchronize()
+            batch_energy_start = pynvml.nvmlDeviceGetTotalEnergyConsumption(energy_utils.dev_handle)
             logits = model(x)
             batch_probs = logits.softmax(dim=1)[:, 1]
             probs.extend(batch_probs.cpu().tolist())
+            torch.cuda.synchronize()
+            batch_energy_end = pynvml.nvmlDeviceGetTotalEnergyConsumption(energy_utils.dev_handle)
+            energy_utils.plm_batch_inference_energy.append((batch_energy_end - batch_energy_start) / 1)
     preds = [int(p > threshold) for p in probs]
 
+    torch.cuda.synchronize()
+    energy_utils.energy_info['post_plm_inference'] = pynvml.nvmlDeviceGetTotalEnergyConsumption(energy_utils.dev_handle)
+    energy_utils.time_info['post_plm_inference'] = time.time()
     return preds, probs
 
 def predict_ditto_pairs_with_confidence(args, examples: List[PairExample], config: Optional[Dict] = None) -> Tuple[List[int], List[float]]:

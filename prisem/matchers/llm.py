@@ -4,8 +4,10 @@ import time
 from typing import Callable, List
 
 import torch
+import pynvml
 
 from prisem.data_utils import PairExample, serialize_for_llm
+import prisem.energy_utils as energy_utils
 
 # HF/OpenAI imports are loaded lazily in the builder functions.
 
@@ -126,11 +128,22 @@ def build_llm_ask(args) -> Callable[[str, str], str]:
 
 
 def predict_llm_pairs(args, examples: List[PairExample]) -> List[int]:
+    torch.cuda.synchronize()
+    energy_utils.energy_info['pre_llm_inference'] = pynvml.nvmlDeviceGetTotalEnergyConsumption(energy_utils.dev_handle)
+    energy_utils.time_info['pre_llm_inference'] = time.time()
     ask = build_llm_ask(args)
     preds: List[int] = []
     for i, ex in enumerate(examples, 1):
         try:
+            torch.cuda.synchronize()
+            pair_energy_start = pynvml.nvmlDeviceGetTotalEnergyConsumption(energy_utils.dev_handle)
+            pair_time_start = time.time()
             answer = ask(ex.left, ex.right)
+            torch.cuda.synchronize()
+            pair_energy_end = pynvml.nvmlDeviceGetTotalEnergyConsumption(energy_utils.dev_handle)
+            pair_time_end = time.time()
+            energy_utils.llm_pair_inference_energy.append((pair_energy_end - pair_energy_start))
+            energy_utils.llm_pair_inference_time.append(pair_time_end - pair_time_start)
         except Exception:
             time.sleep(2.0)
             answer = ask(ex.left, ex.right)
@@ -139,4 +152,7 @@ def predict_llm_pairs(args, examples: List[PairExample]) -> List[int]:
             time.sleep(args.sleep)
         if i % args.print_every == 0:
             print(f"[llm {i}/{len(examples)}] answer={answer!r}", flush=True)
+    torch.cuda.synchronize()
+    energy_utils.energy_info['post_llm_inference'] = pynvml.nvmlDeviceGetTotalEnergyConsumption(energy_utils.dev_handle)
+    energy_utils.time_info['post_llm_inference'] = time.time()
     return preds
