@@ -10,6 +10,14 @@
 #SBATCH -o ./logs/prisem_%j.out
 #SBATCH -e ./logs/prisem_%j.err
 
+set -euo pipefail
+
+if ! command -v module >/dev/null 2>&1 && [[ -r /etc/profile ]]; then
+  set +u
+  source /etc/profile
+  set -u
+fi
+
 module purge
 module load cuda/12.8.0/4fdo42o
 module load python/3.11.12/7vjddo3
@@ -34,6 +42,8 @@ budget="${2:-10000}"
 alloc="${3:-confidence}" # available allocations: uniform, conservative, greedy, and confidence
 llm="${4:-NECOUDBFM/Jellyfish-8B}"
 plm="${5:-distilbert}" # distilbert, roberta
+llm_batch_size="${6:-8}"
+output="${7:-allocation_${alloc}_${budget}.jsonl}"
 
 # run the train and evaluation script
 echo "======== Running $alloc allocation ========"
@@ -43,12 +53,13 @@ python train_eval_prisem.py \
   --budget "$budget" \
   --allocation "$alloc" \
   --n_epochs 5 \
-  --methods sim,rf,ditto,llm \
-  --costs sim:0,rf:1,ditto:2,llm:3 \
+  --methods sim,llm \
+  --costs sim:0,llm:1 \
   --save_model \
   --lm "$plm" \
   --hf_model "$llm" \
   --hf_4bit \
   --shuffle_inference \
-  --output "allocation_${alloc}_${budget}.jsonl"
+  --output "$output" \
+  --llm_batch_size "$llm_batch_size"
 echo "======== $alloc allocation completed ========"

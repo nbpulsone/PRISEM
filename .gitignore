@@ -4,3 +4,4 @@ checkpoints/
 prisem_env*
 *.pyc
 energy_report.csv
+batch_testing.csv

@@ -9,6 +9,7 @@ time_info = {'start': 0, 'post_rf_training': 0, 'post_plm_training': 0, 'pre_plm
 plm_batch_inference_energy = []
 plm_batch_inference_time = []
 plm_batch_size = 0
+llm_batch_inference_energy = []
 llm_pair_inference_energy = []
 llm_pair_inference_time = []
 
@@ -70,14 +71,21 @@ def energy_summary():
     total_plm_power = (total_plm_energy / max(1, total_plm_time))
 
     # LLM INFERENCE
-    avg_llm_inference_energy = (sum(llm_pair_inference_energy) / len(llm_pair_inference_energy) / 1000 if llm_pair_inference_energy else 0)
+    avg_llm_batch_inference_energy = (
+        sum(llm_batch_inference_energy) / len(llm_batch_inference_energy) / 1000
+        if llm_batch_inference_energy else 0
+    )
+    avg_llm_pair_inference_energy = (
+        sum(llm_pair_inference_energy) / len(llm_pair_inference_energy) / 1000
+        if llm_pair_inference_energy else 0
+    )
     avg_llm_inference_time = (sum(llm_pair_inference_time) / len(llm_pair_inference_time) if llm_pair_inference_time else 0)
-    avg_llm_inference_power = (avg_llm_inference_energy / max(1, avg_llm_inference_time))
+    avg_llm_inference_power = (avg_llm_pair_inference_energy / max(1, avg_llm_inference_time))
     total_llm_inference_energy = (energy_info['post_llm_inference'] - energy_info['pre_llm_inference']) / 1000
     total_llm_inference_time = (time_info['post_llm_inference'] - time_info['pre_llm_inference'])
     total_llm_inference_power = (total_llm_inference_energy / max(1, total_llm_inference_time))
 
-    sum_llm_inferences_energy = sum(llm_pair_inference_energy) / 1000
+    sum_llm_inferences_energy = sum(llm_batch_inference_energy) / 1000
 
     # SUMMARY DICTIONARY
     report = {
@@ -110,7 +118,8 @@ def energy_summary():
         # "total_plm_power_W": total_plm_power,
 
         # LLM INFERENCE - AVERAGE
-        "avg llm inference energy (J)": avg_llm_inference_energy,
+        "avg llm batch inference energy (J)": avg_llm_batch_inference_energy,
+        "avg llm pair inference energy (J)": avg_llm_pair_inference_energy,
         # "avg_llm_inference_time_s": avg_llm_inference_time,
         # "avg_llm_inference_power_W": avg_llm_inference_power,
 
@@ -152,7 +161,8 @@ def energy_summary():
 
     print("\nLLM")
     print("  Inference - Average")
-    print(f"    Energy: {avg_llm_inference_energy:.3f} J")
+    print(f"    Batch energy: {avg_llm_batch_inference_energy:.3f} J")
+    print(f"    Pair energy:  {avg_llm_pair_inference_energy:.3f} J")
     print(f"    Time:   {avg_llm_inference_time:.6f} s")
     print(f"    Power:  {avg_llm_inference_power:.3f} W")
 
@@ -172,3 +182,4 @@ def energy_summary():
             writer.writerow([metric, value])
 
     print("Energy report written to energy_report.csv")
+    return report
