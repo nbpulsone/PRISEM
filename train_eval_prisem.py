@@ -95,6 +95,7 @@ def write_batch_testing_csv(args, result: Dict, energy_report: Dict) -> None:
         "llm f1 score",
         "llm average energy per pair",
         "llm sum of inference energy",
+        "dataset",
     ]
     write_header = not os.path.exists(path) or os.path.getsize(path) == 0
     with open(path, "a", newline="", encoding="utf-8") as f:
@@ -110,6 +111,7 @@ def write_batch_testing_csv(args, result: Dict, energy_report: Dict) -> None:
             "llm sum of inference energy": energy_report[
                 "sum llm inferences energy (J)"
             ],
+            "dataset": args.task,
         })
 
 

@@ -6,7 +6,7 @@
 #SBATCH -t 24:00:00
 #SBATCH --gres=gpu:1
 #SBATCH -C "A100|V100|P100|A30|A100-80G"
-#SBATCH --array=0-43
+#SBATCH --array=0-39
 
 #SBATCH -o ./logs/prisem_%A_%a.out
 #SBATCH -e ./logs/prisem_%A_%a.err
@@ -16,7 +16,8 @@ set -euo pipefail
 script_dir="${SLURM_SUBMIT_DIR:-$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)}"
 cd "$script_dir"
 
-batch_sizes=(1 1 1 1 8 8 8 8 16 16 16 16 32 32 32 32 64 64 64 64 128 128 128 128 256 256 256 256 512 512 512 512 1024 1024 1024 1024 2048 2048 2048 2048 4096 4096 4096 4096)
+batch_sizes=(1 8 16 32 64 128 256 512 1024 2048)
+datasets=(wdc_all_small wdc_all_medium wdc_all_large wdc_all_xlarge)
 run_prisem="$script_dir/run_prisem.sh"
 if [[ ! -f "$run_prisem" ]]; then
   echo "ERROR: cannot find run_prisem.sh at '$run_prisem'. Submit from the repository root." >&2
@@ -24,24 +25,31 @@ if [[ ! -f "$run_prisem" ]]; then
 fi
 
 run_batch() {
-  local batch_size="$1"
-  local run_id="$2"
-  local output="allocation_uniform_300_batch_${batch_size}_run_${run_id}.jsonl"
+  local dataset="$1"
+  local batch_size="$2"
+  local run_id="$3"
+  local output="allocation_uniform_10000_${dataset}_batch_${batch_size}_run_${run_id}.jsonl"
 
-  echo "======== Running ${run_id}: LLM batch size ${batch_size} ========"
-  bash "$run_prisem" wdc_all_medium 10000 uniform Qwen/Qwen3.5-9B distilbert "$batch_size" "$output"
+  echo "======== Running ${run_id}: dataset ${dataset}, LLM batch size ${batch_size} ========"
+  bash "$run_prisem" "$dataset" 10000 uniform Qwen/Qwen3.5-9B distilbert "$batch_size" "$output"
 }
 
 if [[ -n "${SLURM_ARRAY_TASK_ID:-}" ]]; then
   task_id="$SLURM_ARRAY_TASK_ID"
-  if [[ ! "$task_id" =~ ^[0-9]+$ ]] || (( task_id >= ${#batch_sizes[@]} )); then
-    echo "ERROR: invalid array task id '$task_id'; expected 0-$(( ${#batch_sizes[@]} - 1 ))." >&2
+  total_tasks=$((${#batch_sizes[@]} * ${#datasets[@]}))
+  if [[ ! "$task_id" =~ ^[0-9]+$ ]] || (( task_id >= total_tasks )); then
+    echo "ERROR: invalid array task id '$task_id'; expected 0-$(( total_tasks - 1 ))." >&2
     exit 1
   fi
 
-  run_batch "${batch_sizes[$task_id]}" "$task_id"
+  batch_index=$((task_id / ${#datasets[@]}))
+  dataset_index=$((task_id % ${#datasets[@]}))
+  run_batch "${datasets[$dataset_index]}" "${batch_sizes[$batch_index]}" "$task_id"
 else
-  for task_id in "${!batch_sizes[@]}"; do
-    run_batch "${batch_sizes[$task_id]}" "$task_id"
+  total_tasks=$((${#batch_sizes[@]} * ${#datasets[@]}))
+  for ((task_id = 0; task_id < total_tasks; task_id++)); do
+    batch_index=$((task_id / ${#datasets[@]}))
+    dataset_index=$((task_id % ${#datasets[@]}))
+    run_batch "${datasets[$dataset_index]}" "${batch_sizes[$batch_index]}" "$task_id"
   done
 fi
