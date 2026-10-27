@@ -6,6 +6,11 @@ from sklearn.pipeline import Pipeline
 
 from prisem.data_utils import PairExample, rf_features
 
+import torch
+import prisem.energy_utils as energy_utils
+import pynvml
+import time
+
 # ----------------------------- RF baseline -----------------------------------
 def train_rf_model(train_examples: List[PairExample], seed: int = 0) -> Pipeline:
     if RandomForestClassifier is None or DictVectorizer is None or Pipeline is None:
@@ -28,12 +33,18 @@ def train_rf_model(train_examples: List[PairExample], seed: int = 0) -> Pipeline
 
 def predict_rf_pairs_with_probs(model: Pipeline, examples: List[PairExample]) -> Tuple[List[int], List[float]]:
     X = [rf_features(ex.left, ex.right) for ex in examples]
+    torch.cuda.synchronize()
+    energy_utils.energy_info['pre_rf_inference'] = pynvml.nvmlDeviceGetTotalEnergyConsumption(energy_utils.dev_handle)
+    energy_utils.time_info['pre_rf_inference'] = time.time()
     preds = [int(x) for x in model.predict(X)]
 
     probs_raw = model.predict_proba(X)
     classes = list(model.named_steps["rf"].classes_)
     pos_col = classes.index(1)
     probs = [float(row[pos_col]) for row in probs_raw]
+    energy_utils.energy_info['post_rf_inference'] = pynvml.nvmlDeviceGetTotalEnergyConsumption(energy_utils.dev_handle)
+    energy_utils.time_info['post_rf_inference'] = time.time()
+    energy_utils.rf_pairs = len(preds)
     return preds, probs
 
 def predict_rf_pairs_with_confidence(model: Pipeline, examples: List[PairExample]) -> Tuple[List[int], List[float]]:

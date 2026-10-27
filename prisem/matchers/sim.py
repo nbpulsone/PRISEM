@@ -2,6 +2,11 @@ import numpy as np
 from typing import List
 from prisem.data_utils import PairExample, jaccard, parse_ditto_kv
 
+import torch
+import pynvml
+import time
+import prisem.energy_utils as energy_utils
+
 # ----------------------------- Costless similarity baseline -------------------
 def sim_score_pair(left: str, right: str) -> float:
     """Zero-cost, no-training EM score based on token Jaccard similarity.
@@ -27,5 +32,12 @@ def sim_score_pair(left: str, right: str) -> float:
 def predict_sim_pairs(args, examples: List[PairExample]) -> List[int]:
     """Predict with the no-training similarity baseline."""
     threshold = float(args.sim_threshold)
-    return [1 if sim_score_pair(ex.left, ex.right) >= threshold else 0 for ex in examples]
-
+    torch.cuda.synchronize()
+    energy_utils.energy_info['pre_sim_inference'] = pynvml.nvmlDeviceGetTotalEnergyConsumption(energy_utils.dev_handle)
+    energy_utils.time_info['pre_sim_inference'] = time.time()
+    preds = [1 if sim_score_pair(ex.left, ex.right) >= threshold else 0 for ex in examples]
+    torch.cuda.synchronize()
+    energy_utils.energy_info['post_sim_inference'] = pynvml.nvmlDeviceGetTotalEnergyConsumption(energy_utils.dev_handle)
+    energy_utils.time_info['post_sim_inference'] = time.time()
+    energy_utils.sim_pairs = len(preds)
+    return preds
