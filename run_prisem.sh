@@ -34,6 +34,7 @@ budget="${2:-10000}"
 alloc="${3:-confidence}" # available allocations: uniform, conservative, greedy, and confidence
 llm="${4:-NECOUDBFM/Jellyfish-8B}"
 plm="${5:-distilbert}" # distilbert, roberta
+llm_batch_size="${6:-8}"
 
 # run the train and evaluation script
 echo "======== Running $alloc allocation ========"
@@ -45,6 +46,7 @@ python train_eval_prisem.py \
   --n_epochs 5 \
   --methods sim,rf,ditto,llm \
   --costs sim:0,rf:1,ditto:2,llm:3 \
+  --llm_batch_size "$llm_batch_size" \
   --save_model \
   --lm "$plm" \
   --hf_model "$llm" \

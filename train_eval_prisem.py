@@ -33,6 +33,7 @@ Notes:
 """
 
 import argparse
+import csv
 import json
 import os
 import random
@@ -81,6 +82,38 @@ def write_jsonl(path: str, record: Dict) -> None:
     os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
     with open(path, "a", encoding="utf-8") as f:
         f.write(json.dumps(record) + "\n")
+
+
+def write_batch_testing_csv(args, result: Dict, energy_report: Dict) -> None:
+    llm_results = result.get("by_method", {}).get("llm")
+    if llm_results is None:
+        return
+
+    path = "batch_testing.csv"
+    columns = [
+        "llm batch size",
+        "llm f1 score",
+        "llm average energy per pair",
+        "llm sum of inference energy",
+        "dataset",
+    ]
+    write_header = not os.path.exists(path) or os.path.getsize(path) == 0
+    with open(path, "a", newline="", encoding="utf-8") as f:
+        writer = csv.DictWriter(f, fieldnames=columns)
+        if write_header:
+            writer.writeheader()
+        writer.writerow({
+            "llm batch size": args.llm_batch_size,
+            "llm f1 score": llm_results["metrics"]["f1"],
+            "llm average energy per pair": energy_report[
+                "avg llm pair inference energy (J)"
+            ],
+            "llm sum of inference energy": energy_report[
+                "sum llm inferences energy (J)"
+            ],
+            "dataset": args.task,
+        })
+
 
 # ----------------------------- Allocation ------------------------------------
 def run_alloc_inference(args, config, run_tag, rf_model, alloc='uniform')  -> Dict:
@@ -191,6 +224,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--hf_4bit", action="store_true")
     parser.add_argument("--hf_device_map", type=str, default="auto")
     parser.add_argument("--hf_token_env", type=str, default="HUGGINGFACE_HUB_TOKEN")
+    parser.add_argument("--llm_batch_size", type=int, default=8)
     parser.add_argument("--sleep", type=float, default=0.0)
     parser.add_argument("--print_every", type=int, default=25)
 
@@ -279,7 +313,8 @@ def main() -> None:
     print(json.dumps(result, indent=2), flush=True)
     write_jsonl(hp.output, result)
     print(f"Wrote allocation summary to {hp.output}", flush=True)
-    energy_utils.energy_summary()
+    energy_report = energy_utils.energy_summary()
+    write_batch_testing_csv(hp, result, energy_report)
 
 if __name__ == "__main__":
     main()

@@ -1,7 +1,8 @@
 import os
 import re
 import time
-from typing import Callable, List
+import warnings
+from typing import Callable, List, Sequence, Tuple
 
 import torch
 import pynvml
@@ -12,24 +13,18 @@ import prisem.energy_utils as energy_utils
 # HF/OpenAI imports are loaded lazily in the builder functions.
 
 PROMPT_TEMPLATE = (
-    "You are an entity matching system.\n"
-    "Question: Do the two entity descriptions refer to the same real-world entity?\n"
-    "Return exactly one token: 'Yes' or 'No'.\n\n"
-    "Entity A:\n{left}\n\nEntity B:\n{right}"
-    "Respond with exactly one word:"
-    "Yes or No"
-    "Do not provide reasoning or explanation."
+    "You are an entity matching system. For each numbered pair of entity "
+    "descriptions, determine whether they refer to the same real-world entity.\n"
+    "Return exactly one line per pair in the format '<number>: Yes' or "
+    "'<number>: No'. Do not provide reasoning or explanation.\n\n{pairs}"
 )
 
 JELLYFISH_PROMPT_TEMPLATE = (
-    "You are tasked with determining whether two records listed below describe the same entity.\n"
-    "Return exactly one token: 'Yes' or 'No'.\n\n"
-    "Record A:\n{left}\n\nRecord B:\n{right}\n\nAnswer:"
+    "You are tasked with determining whether each numbered pair of records "
+    "below describes the same entity.\n"
+    "Return exactly one line per pair in the format '<number>: Yes' or "
+    "'<number>: No'. Do not provide reasoning or explanation.\n\n{pairs}\n\nAnswers:"
 )
-
-
-def fmt_safe(s: str) -> str:
-    return s.replace("{", "{{").replace("}", "}}")
 
 
 def normalize_llm_answer(answer: str, args) -> str:
@@ -47,6 +42,72 @@ def llm_answer_to_label(answer: str) -> int:
     if normalized == "no":
         return 0
     raise ValueError(f"Unrecognized LLM answer after normalization: {answer!r}")
+
+
+def parse_batch_answers(answer: str, expected_count: int) -> List[str]:
+    answers = {}
+    for line in answer.splitlines():
+        match = re.fullmatch(
+            r"\s*(?:[-*]\s*)?(?:pair\s*)?(\d+)\s*[:.)-]\s*(yes|no)\s*",
+            line,
+            flags=re.IGNORECASE,
+        )
+        if match:
+            pair_number = int(match.group(1))
+            if pair_number in answers:
+                raise ValueError(f"Duplicate LLM answer for pair {pair_number}.")
+            answers[pair_number] = match.group(2).capitalize()
+
+    expected_numbers = set(range(1, expected_count + 1))
+    missing = sorted(expected_numbers - set(answers))
+    if missing:
+        unexpected = sorted(set(answers) - expected_numbers)
+        raise ValueError(
+            "LLM returned an incomplete batch response "
+            f"(missing pairs: {missing}, unexpected pairs: {unexpected}): {answer!r}"
+        )
+    unexpected = sorted(set(answers) - expected_numbers)
+    if unexpected:
+        warnings.warn(
+            f"Ignoring unexpected LLM answers for pairs {unexpected}.",
+            RuntimeWarning,
+            stacklevel=2,
+        )
+    return [answers[i] for i in range(1, expected_count + 1)]
+
+
+def format_batch_pairs(
+    pairs: Sequence[Tuple[str, str]], args, tokenizer=None
+) -> str:
+    entries = []
+    for i, (left, right) in enumerate(pairs, 1):
+        if tokenizer is None:
+            left_s, right_s = left, right
+        else:
+            left_s = serialize_for_llm(left)
+            right_s = serialize_for_llm(right)
+        entries.append(
+            f"Pair {i}:\nRecord A:\n{left_s}\n\nRecord B:\n{right_s}"
+        )
+
+    template = (
+        JELLYFISH_PROMPT_TEMPLATE
+        if "jellyfish" in args.hf_model.lower()
+        else PROMPT_TEMPLATE
+    )
+    user = template.format(pairs="\n\n".join(entries))
+    if tokenizer is not None and hasattr(tokenizer, "apply_chat_template"):
+        messages = [
+            {"role": "system", "content": "You are an entity matching system."},
+            {"role": "user", "content": user},
+        ]
+        return tokenizer.apply_chat_template(
+            messages,
+            tokenize=False,
+            add_generation_prompt=True,
+            enable_thinking=False,
+        )
+    return user
 
 
 def get_llm_generation_kwargs(args, tokenizer):
@@ -67,7 +128,7 @@ def get_llm_generation_kwargs(args, tokenizer):
     return generation_kwargs
 
 
-def build_openai_ask(args) -> Callable[[str, str], str]:
+def build_openai_ask(args) -> Callable[[Sequence[Tuple[str, str]]], List[str]]:
     try:
         from openai import OpenAI
     except Exception as exc:
@@ -77,15 +138,16 @@ def build_openai_ask(args) -> Callable[[str, str], str]:
         raise RuntimeError(f"Missing {args.openai_key_env} environment variable.")
     client = OpenAI(api_key=api_key)
 
-    def ask_openai(left: str, right: str) -> str:
-        prompt = PROMPT_TEMPLATE.format(left=left, right=right)
+    def ask_openai(pairs: Sequence[Tuple[str, str]]) -> List[str]:
+        prompt = format_batch_pairs(pairs, args)
         r = client.chat.completions.create(
             model=args.openai_model,
             temperature=0,
             messages=[{"role": "user", "content": prompt}],
-            max_tokens=4,
+            max_tokens=max(4, 8 * len(pairs)),
         )
-        return (r.choices[0].message.content or "").strip()
+        answer = (r.choices[0].message.content or "").strip()
+        return parse_batch_answers(answer, len(pairs))
 
     return ask_openai
 
@@ -139,23 +201,7 @@ def get_llm_model(args, torch_dtype, quant, auth):
 
     return model
 
-def get_llm_text(args, left_s, right_s, tokenizer):
-    if "jellyfish" in args.hf_model.lower():
-        user = JELLYFISH_PROMPT_TEMPLATE.format(left=fmt_safe(left_s), right=fmt_safe(right_s))
-    else:
-        user = PROMPT_TEMPLATE.format(left=fmt_safe(left_s), right=fmt_safe(right_s))
-    if hasattr(tokenizer, "apply_chat_template"):
-        messages = [
-            {"role": "system", "content": "You are an entity matching system."},
-            {"role": "user", "content": user},
-        ]
-        text = tokenizer.apply_chat_template(messages, tokenize=False, add_generation_prompt=True, enable_thinking=False)
-    else:
-        text = user
-
-    return text
-
-def build_llm_ask(args) -> Callable[[str, str], str]:
+def build_llm_ask(args) -> Callable[[Sequence[Tuple[str, str]]], List[str]]:
     if args.llm_backend == "openai":
         return build_openai_ask(args)
 
@@ -177,17 +223,17 @@ def build_llm_ask(args) -> Callable[[str, str], str]:
 
     print(f"Loaded HuggingFace model {args.hf_model} on device {model.device}.")
 
-    def ask_hf(left: str, right: str) -> str:
-        left_s = serialize_for_llm(left)
-        right_s = serialize_for_llm(right)
-        # infer template from hf model
-        text = get_llm_text(args, left_s, right_s, tokenizer)
-        
+    def ask_hf(pairs: Sequence[Tuple[str, str]]) -> List[str]:
+        text = format_batch_pairs(pairs, args, tokenizer)
         inputs = tokenizer(text, return_tensors="pt").to(model.device)
         with torch.no_grad():
-            out = model.generate(**inputs, **generation_kwargs)
+            out = model.generate(
+                **inputs,
+                **{**generation_kwargs, "max_new_tokens": max(32, 8 * len(pairs))},
+            )
         gen = out[0][inputs["input_ids"].shape[1]:]
-        return tokenizer.decode(gen, skip_special_tokens=True).strip()
+        answer = tokenizer.decode(gen, skip_special_tokens=True).strip()
+        return parse_batch_answers(answer, len(pairs))
 
     return ask_hf
 
@@ -198,26 +244,39 @@ def predict_llm_pairs(args, examples: List[PairExample]) -> List[int]:
     energy_utils.time_info['pre_llm_inference'] = time.time()
     ask = build_llm_ask(args)
     preds: List[int] = []
-    for i, ex in enumerate(examples, 1):
-        try:
-            torch.cuda.synchronize()
-            pair_energy_start = pynvml.nvmlDeviceGetTotalEnergyConsumption(energy_utils.dev_handle)
-            pair_time_start = time.time()
-            answer = ask(ex.left, ex.right)
-            torch.cuda.synchronize()
-            pair_energy_end = pynvml.nvmlDeviceGetTotalEnergyConsumption(energy_utils.dev_handle)
-            pair_time_end = time.time()
-            energy_utils.llm_pair_inference_energy.append((pair_energy_end - pair_energy_start))
-            energy_utils.llm_pair_inference_time.append(pair_time_end - pair_time_start)
-        except Exception:
-            time.sleep(2.0)
-            answer = ask(ex.left, ex.right)
-        answer = normalize_llm_answer(answer, args)
-        preds.append(llm_answer_to_label(answer))
+    if args.llm_batch_size < 1:
+        raise ValueError("--llm_batch_size must be greater than zero.")
+    for batch_start in range(0, len(examples), args.llm_batch_size):
+        batch = examples[batch_start:batch_start + args.llm_batch_size]
+        torch.cuda.synchronize()
+        batch_energy_start = pynvml.nvmlDeviceGetTotalEnergyConsumption(energy_utils.dev_handle)
+        batch_time_start = time.time()
+        answers = ask([(ex.left, ex.right) for ex in batch])
+        torch.cuda.synchronize()
+        batch_energy_end = pynvml.nvmlDeviceGetTotalEnergyConsumption(energy_utils.dev_handle)
+        batch_time_end = time.time()
+        batch_energy = batch_energy_end - batch_energy_start
+        energy_utils.llm_batch_inference_energy.append(batch_energy)
+        energy_per_pair = batch_energy / len(batch)
+        time_per_pair = (batch_time_end - batch_time_start) / len(batch)
+        energy_utils.llm_pair_inference_energy.extend([energy_per_pair] * len(batch))
+        energy_utils.llm_pair_inference_time.extend([time_per_pair] * len(batch))
+
+        for answer in answers:
+            answer = normalize_llm_answer(answer, args)
+            preds.append(llm_answer_to_label(answer))
+        batch_end = batch_start + len(batch)
+        crossed_print_interval = (
+            args.print_every > 0
+            and batch_end // args.print_every > batch_start // args.print_every
+        )
+        if crossed_print_interval or batch_end == len(examples):
+            print(
+                f"[llm {batch_end}/{len(examples)}] answers={answers!r}",
+                flush=True,
+            )
         if args.sleep > 0:
             time.sleep(args.sleep)
-        if i % args.print_every == 0:
-            print(f"[llm {i}/{len(examples)}] answer={answer!r}", flush=True)
     torch.cuda.synchronize()
     energy_utils.energy_info['post_llm_inference'] = pynvml.nvmlDeviceGetTotalEnergyConsumption(energy_utils.dev_handle)
     energy_utils.time_info['post_llm_inference'] = time.time()
