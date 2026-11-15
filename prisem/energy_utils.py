@@ -83,6 +83,8 @@ def energy_summary():
 
     sum_llm_inferences_energy = sum(llm_batch_inference_energy) / 1000
 
+    sum_all_inferences_energy = total_sim_inference_energy + total_rf_inference_energy + sum_plm_inferences_energy + sum_llm_inferences_energy
+
     # SUMMARY DICTIONARY
     report = {
         # TOTAL
@@ -134,6 +136,9 @@ def energy_summary():
         "sum llm inferences energy (J)": sum_llm_inferences_energy,
         "total llm inference energy (J)": total_llm_inference_energy,
         # "total_llm_inference_time_s": total_llm_inference_time,
+
+        # TOTAL INFERENCE
+        "sum all inferences energy (J)": sum_all_inferences_energy,
     }
 
     # PRINT READABLE SUMMARY
@@ -141,60 +146,48 @@ def energy_summary():
 
     print("\nTOTAL")
     print(f"  Energy: {total_energy:.3f} J")
-    print(f"  Time:   {total_time:.3f} s")
+    print(f"  Sum Inferences: {sum_all_inferences_energy:.3f} J")
 
     print("\nSIM")
     print("  Inference - Average")
     print(f"    Energy: {avg_sim_inference_energy:.3f} J")
-    print(f"    Time:   {avg_sim_inference_time:.6f} s")
 
     print("  Inference - Total")
     print(f"    Energy: {total_sim_inference_energy:.3f} J")
-    print(f"    Time:   {total_sim_inference_time:.3f} s")
 
     print("\nRF")
     print("  Training")
     print(f"    Energy: {rf_training_energy:.3f} J")
-    print(f"    Time:   {rf_training_time:.3f} s")
 
     print("  Inference - Average")
     print(f"    Energy: {avg_rf_inference_energy:.3f} J")
-    print(f"    Time:   {avg_rf_inference_time:.6f} s")
 
     print("  Inference - Total")
     print(f"    Energy: {total_rf_inference_energy:.3f} J")
-    print(f"    Time:   {total_rf_inference_time:.3f} s")
 
     print("  Total RF (Training + Inference)")
     print(f"    Energy: {total_rf_energy:.3f} J")
-    print(f"    Time:   {total_rf_time:.3f} s")
 
     print("\nPLM")
     print("  Training")
     print(f"    Energy: {plm_training_energy:.3f} J")
-    print(f"    Time:   {plm_training_time:.3f} s")
 
     print("  Inference - Average")
     print(f"    Energy: {avg_plm_batch_inference_energy:.3f} J")
-    print(f"    Time:   {avg_plm_batch_inference_time:.6f} s")
 
     print("  Inference - Total")
     print(f"    Energy: {total_plm_inference_energy:.3f} J")
-    print(f"    Time:   {total_plm_inference_time:.3f} s")
 
     print("  Total PLM (Training + Inference)")
     print(f"    Energy: {total_plm_energy:.3f} J")
-    print(f"    Time:   {total_plm_time:.3f} s")
 
     print("\nLLM")
     print("  Inference - Average")
     print(f"    Batch energy: {avg_llm_batch_inference_energy:.3f} J")
     print(f"    Pair energy:  {avg_llm_pair_inference_energy:.3f} J")
-    print(f"    Time:   {avg_llm_inference_time:.6f} s")
 
     print("  Inference - Total")
     print(f"    Energy: {total_llm_inference_energy:.3f} J")
-    print(f"    Time:   {total_llm_inference_time:.3f} s")
 
     print("=================================================\n")
 
