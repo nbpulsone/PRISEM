@@ -43,6 +43,7 @@ import torch
 import pynvml
 import time
 
+from prisem.allocation.knapsack import solve_ukp
 from prisem.data_utils import read_ditto_file
 import prisem.energy_utils as energy_utils
 from prisem.eval_utils import binary_metrics, summarize_method
@@ -130,6 +131,11 @@ def run_alloc_inference(args, config, run_tag, rf_model, alloc='uniform')  -> Di
     if args.shuffle_inference:
         rng = random.Random(args.run_id)
         rng.shuffle(examples)
+
+    if alloc == 'ukp':
+        # values are hardcoded for now
+        values = {'sim': 0, 'rf': 50, 'ditto': 87, 'llm': 94}
+        return solve_ukp(args, examples, methods, costs, run_tag, matchers, values)
 
     # parse allocation strategy and allocate pairs accordingly
     if alloc in {"conf", "confidence"}:
@@ -232,7 +238,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--methods", type=str, default="rf,ditto,llm")
     parser.add_argument("--budget", type=int, default=1000)
     parser.add_argument("--costs", type=str, default="sim:0,rf:1,ditto:2,llm:3")
-    parser.add_argument("--allocation", choices=["uniform", "conservative", "greedy", "conf", "confidence"], default="uniform")
+    parser.add_argument("--allocation", choices=["uniform", "conservative", "greedy", "conf", "confidence", "ukp"], default="uniform")
     parser.add_argument("--conf_promote_rates", type=str, default="0.50,0.25",
         help=(
             "Comma-separated promotion fractions between consecutive "
