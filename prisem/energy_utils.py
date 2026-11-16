@@ -1,5 +1,6 @@
 import pynvml
 import csv
+from typing import Dict, Optional
 
 pynvml.nvmlInit()
 dev_handle = pynvml.nvmlDeviceGetHandleByIndex(0)
@@ -15,7 +16,7 @@ llm_batch_inference_energy = []
 llm_pair_inference_energy = []
 llm_pair_inference_time = []
     
-def energy_summary():
+def energy_summary(validation_energy: Optional[Dict[str, Dict[str, float]]] = None):
     # TOTAL
     total_energy = (energy_info['post_inference'] - energy_info['start']) / 1000
     total_time = (time_info['post_inference'] - time_info['start'])
@@ -141,6 +142,11 @@ def energy_summary():
         "sum all inferences energy (J)": sum_all_inferences_energy,
     }
 
+    validation_energy = validation_energy or {}
+    for model, measurements in validation_energy.items():
+        report[f"validation {model} total inference energy (J)"] = measurements["total_energy_j"]
+        report[f"avg validation {model} pair inference energy (J)"] = measurements["avg_energy_per_pair_j"]
+
     # PRINT READABLE SUMMARY
     print("\n================ ENERGY SUMMARY ================")
 
@@ -188,6 +194,15 @@ def energy_summary():
 
     print("  Inference - Total")
     print(f"    Energy: {total_llm_inference_energy:.3f} J")
+
+    if validation_energy:
+        print("\nVALIDATION INFERENCE")
+        for model, measurements in validation_energy.items():
+            print(f"  {model.upper()} total: {measurements['total_energy_j']:.3f} J")
+            print(
+                f"  {model.upper()} average per pair: "
+                f"{measurements['avg_energy_per_pair_j']:.6f} J"
+            )
 
     print("=================================================\n")
 

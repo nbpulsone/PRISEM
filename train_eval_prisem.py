@@ -35,6 +35,7 @@ Notes:
 import argparse
 import csv
 import json
+import math
 import os
 import random
 from typing import Dict
@@ -53,6 +54,7 @@ from prisem.matchers.rf import train_rf_model
 from prisem.matchers.plm import (
     load_task_config,
     prepare_ditto_files,
+    predict_ditto_pairs_with_probs,
     train_ditto_model,
 )
 
@@ -115,9 +117,107 @@ def write_batch_testing_csv(args, result: Dict, energy_report: Dict) -> None:
             "dataset": args.task,
         })
 
+# ----------------------------- Validation ------------------------------------
+def run_validation(args, config, rf_model):
+    methods = [
+        method.strip()
+        for method in args.methods.split(",")
+        if method.strip() and method.strip() != "sim"
+    ]
+    if not methods:
+        return {}, {}
+
+    supported_methods = {"rf", "ditto", "llm"}
+    unknown_methods = [method for method in methods if method not in supported_methods]
+    if unknown_methods:
+        raise ValueError(f"Unknown validation matcher(s): {', '.join(unknown_methods)}")
+
+    _, validset, _ = prepare_ditto_files(config, args)
+    examples = read_ditto_file(validset)
+    matchers = build_matcher_registry(args, config, rf_model)
+
+    original_energy_info = energy_utils.energy_info.copy()
+    original_time_info = energy_utils.time_info.copy()
+    original_rf_pairs = energy_utils.rf_pairs
+    original_plm_batch_size = energy_utils.plm_batch_size
+    original_plm_batch_energy = list(energy_utils.plm_batch_inference_energy)
+    original_plm_batch_time = list(energy_utils.plm_batch_inference_time)
+    original_llm_batch_energy = list(energy_utils.llm_batch_inference_energy)
+    original_llm_pair_energy = list(energy_utils.llm_pair_inference_energy)
+    original_llm_pair_time = list(energy_utils.llm_pair_inference_time)
+
+    validation_metrics = {}
+    validation_energy = {}
+    try:
+        for method in methods:
+            if method not in matchers:
+                raise ValueError(f"Unknown validation matcher: {method}")
+            method_examples = examples[:500] # if method == "llm" else examples
+            if not method_examples:
+                predictions = []
+                total_energy_j = 0.0
+            else:
+                plm_energy_start = len(energy_utils.plm_batch_inference_energy)
+                llm_energy_start = len(energy_utils.llm_batch_inference_energy)
+                if method == "ditto":
+                    predictions, _ = predict_ditto_pairs_with_probs(
+                        args,
+                        method_examples,
+                        config,
+                        threshold=0.5,
+                    )
+                else:
+                    predictions = matchers[method]["predict"](method_examples)
+                if method == "rf":
+                    total_energy_j = (
+                        energy_utils.energy_info["post_rf_inference"]
+                        - energy_utils.energy_info["pre_rf_inference"]
+                    ) / 1000
+                elif method == "ditto":
+                    total_energy_j = sum(
+                        energy_utils.plm_batch_inference_energy[plm_energy_start:]
+                    ) / 1000
+                else:
+                    total_energy_j = sum(
+                        energy_utils.llm_batch_inference_energy[llm_energy_start:]
+                    ) / 1000
+
+            if len(predictions) != len(method_examples):
+                raise RuntimeError(
+                    f"{method} returned {len(predictions)} validation predictions "
+                    f"for {len(method_examples)} examples."
+                )
+            metrics = binary_metrics(
+                [example.label for example in method_examples],
+                predictions,
+            )
+            validation_metrics[method] = {
+                "n": len(method_examples),
+                "f1": metrics["f1"],
+            }
+            energy_model = "plm" if method == "ditto" else method
+            validation_energy[energy_model] = {
+                "total_energy_j": total_energy_j,
+                "avg_energy_per_pair_j": (
+                    total_energy_j / len(method_examples) if method_examples else 0.0
+                ),
+            }
+    finally:
+        energy_utils.energy_info.update(original_energy_info)
+        energy_utils.time_info.update(original_time_info)
+        energy_utils.rf_pairs = original_rf_pairs
+        energy_utils.plm_batch_size = original_plm_batch_size
+        energy_utils.plm_batch_inference_energy[:] = original_plm_batch_energy
+        energy_utils.plm_batch_inference_time[:] = original_plm_batch_time
+        energy_utils.llm_batch_inference_energy[:] = original_llm_batch_energy
+        energy_utils.llm_pair_inference_energy[:] = original_llm_pair_energy
+        energy_utils.llm_pair_inference_time[:] = original_llm_pair_time
+
+    return validation_metrics, validation_energy
+
 
 # ----------------------------- Allocation ------------------------------------
-def run_alloc_inference(args, config, run_tag, rf_model, alloc='uniform')  -> Dict:
+def run_alloc_inference(args, config, run_tag, rf_model, alloc='uniform', validation_metrics=None, validation_energy=None) -> Dict:
     # extract methods and costs
     methods = [m.strip() for m in args.methods.split(",") if m.strip()]
     costs = parse_costs(args.costs)
@@ -133,8 +233,34 @@ def run_alloc_inference(args, config, run_tag, rf_model, alloc='uniform')  -> Di
         rng.shuffle(examples)
 
     if alloc == 'ukp':
-        # values are hardcoded for now
-        values = {'sim': 0, 'rf': 50, 'ditto': 87, 'llm': 94}
+        validation_metrics = validation_metrics or {}
+        validation_energy = validation_energy or {}
+        values = {"sim": 0.0}
+        ukp_costs = {"sim": 0.0}
+        for method in methods:
+            if method == "sim":
+                continue
+            energy_method = "plm" if method == "ditto" else method
+            metrics = validation_metrics.get(method)
+            energy = validation_energy.get(energy_method)
+            if metrics is None or energy is None:
+                raise ValueError(
+                    f"UKP requires validation F1 and average energy for {method}."
+                )
+            if metrics.get("n", 0) <= 0:
+                raise ValueError(f"UKP requires a non-empty validation set for {method}.")
+            f1 = float(metrics["f1"])
+            average_energy = float(energy["avg_energy_per_pair_j"])
+            if not math.isfinite(f1) or not 0.0 <= f1 <= 1.0:
+                raise ValueError(f"Invalid validation F1 for {method}: {f1}.")
+            if not math.isfinite(average_energy) or average_energy < 0.0:
+                raise ValueError(
+                    f"UKP requires non-negative finite validation energy per pair for "
+                    f"{method}; got {average_energy} J."
+                )
+            values[method] = f1
+            ukp_costs[method] = average_energy
+        costs = ukp_costs
         return solve_ukp(args, examples, methods, costs, run_tag, matchers, values)
 
     # parse allocation strategy and allocate pairs accordingly
@@ -309,9 +435,16 @@ def main() -> None:
     energy_utils.energy_info['post_plm_training'] = pynvml.nvmlDeviceGetTotalEnergyConsumption(energy_utils.dev_handle)
     energy_utils.time_info['post_plm_training'] = time.time()
 
+    # for knapsack allocation, run validation to get F1 and energy per pair for each method
+    if hp.allocation == "ukp":
+        print("=== Running matcher validation ===", flush=True)
+        validation_metrics, validation_energy = run_validation(hp, config, rf_model)
+        print(json.dumps(validation_metrics, indent=2), flush=True)
+
     # invoke the allocation and inference using the trained models
     print("=== Running allocation inference ===", flush=True)
-    result = run_alloc_inference(hp, config, run_tag, rf_model, alloc=hp.allocation)
+    result = run_alloc_inference(hp, config, run_tag, rf_model, alloc=hp.allocation, validation_metrics=validation_metrics, validation_energy=validation_energy)
+    result["validation"] = validation_metrics
     torch.cuda.synchronize()
     energy_utils.energy_info['post_inference'] = pynvml.nvmlDeviceGetTotalEnergyConsumption(energy_utils.dev_handle)
     energy_utils.time_info['post_inference'] = time.time()
@@ -319,7 +452,7 @@ def main() -> None:
     print(json.dumps(result, indent=2), flush=True)
     write_jsonl(hp.output, result)
     print(f"Wrote allocation summary to {hp.output}", flush=True)
-    energy_report = energy_utils.energy_summary()
+    energy_report = energy_utils.energy_summary(validation_energy)
     write_batch_testing_csv(hp, result, energy_report)
 
 if __name__ == "__main__":

@@ -80,6 +80,7 @@ def solve_ukp(args, examples, methods, costs, run_tag, matchers, values):
         "run_tag": run_tag,
         "allocation_policy": "ukp",
         "budget": args.budget,
+        "cost_unit": "joules_per_pair",
         "num_predicted": len(all_rows),
         "cost_profile": costs,
         "total_cost": sum(method_result["cost"] for method_result in by_method.values()),

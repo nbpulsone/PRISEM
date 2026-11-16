@@ -128,7 +128,7 @@ def _tune_ditto_threshold(args, config: Dict, model) -> float:
     return float(threshold)
 
 
-def predict_ditto_pairs_with_probs(args, examples: List[PairExample], config: Optional[Dict] = None) -> Tuple[List[int], List[float]]:
+def predict_ditto_pairs_with_probs(args, examples: List[PairExample], config: Optional[Dict] = None, threshold: Optional[float] = None) -> Tuple[List[int], List[float]]:
     """ predict Ditto labels and positive-class probabilities """
     if DittoDataset is None or torch_data is None:
         raise RuntimeError("Ditto imports failed. Check Snippext_public/ditto_light.")
@@ -141,7 +141,8 @@ def predict_ditto_pairs_with_probs(args, examples: List[PairExample], config: Op
     energy_utils.time_info['pre_plm_inference'] = time.time()
 
     model = _load_trained_ditto_model(args, config)
-    threshold = _tune_ditto_threshold(args, config, model)
+    if threshold is None:
+        threshold = _tune_ditto_threshold(args, config, model)
 
     lines = [f"{ex.left}\t{ex.right}\t{ex.label}" for ex in examples]
     dataset = DittoDataset(lines, max_len=args.max_len, lm=args.lm)
