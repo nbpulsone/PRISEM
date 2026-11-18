@@ -331,7 +331,8 @@ def run_alloc_inference(args, config, run_tag, rf_model, alloc='uniform', valida
             non_corner_metrics = metrics.get("non_corner")
             if not isinstance(corner_metrics, dict) or not isinstance(non_corner_metrics, dict):
                 raise ValueError(
-                    f"CC-MCKP requires corner and non-corner validation F1 for {method}."
+                    f"CC-MCKP requires corner and non-corner validation accuracy "
+                    f"for {method}."
                 )
             if corner_metrics.get("n", 0) <= 0 or non_corner_metrics.get("n", 0) <= 0:
                 raise ValueError(
@@ -339,8 +340,8 @@ def run_alloc_inference(args, config, run_tag, rf_model, alloc='uniform', valida
                     f"sets for {method}."
                 )
 
-            corner_f1 = float(corner_metrics["f1"])
-            non_corner_f1 = float(non_corner_metrics["f1"])
+            corner_accuracy = float(corner_metrics["metrics"]["accuracy"])
+            non_corner_accuracy = float(non_corner_metrics["metrics"]["accuracy"])
             corner_energy = energy.get("corner")
             non_corner_energy = energy.get("non_corner")
             if not isinstance(corner_energy, dict) or not isinstance(non_corner_energy, dict):
@@ -355,13 +356,14 @@ def run_alloc_inference(args, config, run_tag, rf_model, alloc='uniform', valida
                 non_corner_energy["avg_energy_per_pair_j"]
             )
 
-            for label, f1 in (
-                ("corner", corner_f1),
-                ("non-corner", non_corner_f1),
+            for label, accuracy in (
+                ("corner", corner_accuracy),
+                ("non-corner", non_corner_accuracy),
             ):
-                if not math.isfinite(f1) or not 0.0 <= f1 <= 1.0:
+                if not math.isfinite(accuracy) or not 0.0 <= accuracy <= 1.0:
                     raise ValueError(
-                        f"Invalid {label} validation F1 for {method}: {f1}."
+                        f"Invalid {label} validation accuracy for {method}: "
+                        f"{accuracy}."
                     )
             for label, average_energy in (
                 ("corner", corner_average_energy),
@@ -374,8 +376,8 @@ def run_alloc_inference(args, config, run_tag, rf_model, alloc='uniform', valida
                     )
 
             values[method] = {
-                "corner": corner_f1,
-                "non_corner": non_corner_f1,
+                "corner": corner_accuracy,
+                "non_corner": non_corner_accuracy,
             }
             average_energy = (corner_average_energy + non_corner_average_energy) / 2.0
             cc_mckp_costs[method] = average_energy
