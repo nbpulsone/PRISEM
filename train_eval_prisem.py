@@ -125,7 +125,7 @@ def run_validation(args, config, rf_model):
         if method.strip() and method.strip() != "sim"
     ]
     if not methods:
-        return {}, {}
+        return {}, {}, []
 
     supported_methods = {"rf", "ditto", "llm"}
     unknown_methods = [method for method in methods if method not in supported_methods]
@@ -187,6 +187,15 @@ def run_validation(args, config, rf_model):
                     f"{method} returned {len(predictions)} validation predictions "
                     f"for {len(method_examples)} examples."
                 )
+            for example, prediction in zip(method_examples, predictions):
+                correct = int(prediction == example.label)
+                if method == "rf":
+                    example.validation_data.rf_correct = correct
+                elif method == "ditto":
+                    example.validation_data.plm_correct = correct
+                else:
+                    example.validation_data.llm_correct = correct
+
             metrics = binary_metrics(
                 [example.label for example in method_examples],
                 predictions,
@@ -213,11 +222,11 @@ def run_validation(args, config, rf_model):
         energy_utils.llm_pair_inference_energy[:] = original_llm_pair_energy
         energy_utils.llm_pair_inference_time[:] = original_llm_pair_time
 
-    return validation_metrics, validation_energy
+    return validation_metrics, validation_energy, examples
 
 
 # ----------------------------- Allocation ------------------------------------
-def run_alloc_inference(args, config, run_tag, rf_model, alloc='uniform', validation_metrics=None, validation_energy=None) -> Dict:
+def run_alloc_inference(args, config, run_tag, rf_model, alloc='uniform', validation_metrics=None, validation_energy=None, validation_pairs=None) -> Dict:
     # extract methods and costs
     methods = [m.strip() for m in args.methods.split(",") if m.strip()]
     costs = parse_costs(args.costs)
@@ -436,14 +445,17 @@ def main() -> None:
     energy_utils.time_info['post_plm_training'] = time.time()
 
     # for knapsack allocation, run validation to get F1 and energy per pair for each method
-    if hp.allocation == "ukp":
+    validation_pairs = []
+    validation_metrics = {}
+    validation_energy = {}
+    if hp.allocation in ["ukp", "cc_mckp"]:
         print("=== Running matcher validation ===", flush=True)
-        validation_metrics, validation_energy = run_validation(hp, config, rf_model)
+        validation_metrics, validation_energy, validation_pairs = run_validation(hp, config, rf_model)
         print(json.dumps(validation_metrics, indent=2), flush=True)
 
     # invoke the allocation and inference using the trained models
     print("=== Running allocation inference ===", flush=True)
-    result = run_alloc_inference(hp, config, run_tag, rf_model, alloc=hp.allocation, validation_metrics=validation_metrics, validation_energy=validation_energy)
+    result = run_alloc_inference(hp, config, run_tag, rf_model, alloc=hp.allocation, validation_metrics=validation_metrics, validation_energy=validation_energy, validation_pairs=validation_pairs)
     result["validation"] = validation_metrics
     torch.cuda.synchronize()
     energy_utils.energy_info['post_inference'] = pynvml.nvmlDeviceGetTotalEnergyConsumption(energy_utils.dev_handle)

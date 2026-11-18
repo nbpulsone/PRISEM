@@ -37,7 +37,8 @@ class DittoDataset(data.Dataset):
             lines = open(path)
 
         for line in lines:
-            s1, s2, label = line.strip().split('\t')
+            c = line.strip().split('\t')
+            s1, s2, label = c[0], c[1], c[2]
             self.pairs.append((s1, s2))
             self.labels.append(int(label))
 

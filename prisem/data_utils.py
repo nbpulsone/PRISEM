@@ -1,5 +1,5 @@
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Dict, List
 
 # ----------------------------- DITTO data utils ------------------------------
@@ -11,13 +11,22 @@ _COL_VAL_RE = re.compile(
 _WS = re.compile(r"\s+")
 
 @dataclass
+class ValidationData:
+    rf_correct: int = 0
+    plm_correct: int = 0
+    llm_correct: int = 0
+
+@dataclass
 class PairExample:
     left: str
     right: str
     label: int
     index: int
+    cc: int = 0
+    validation_data: ValidationData = field(default_factory=ValidationData)
 
-def read_ditto_file(path: str, limit: int = 0) -> List[PairExample]:
+def read_ditto_file(path: str, limit: int = 0, corner_case: bool = False) -> List[PairExample]:
+    corner_case = corner_case or "_cc_" in path
     examples: List[PairExample] = []
     with open(path, "r", encoding="utf-8") as f:
         for i, line in enumerate(f):
@@ -25,10 +34,11 @@ def read_ditto_file(path: str, limit: int = 0) -> List[PairExample]:
             if len(parts) < 3:
                 continue
             try:
-                label = int(parts[-1])
-            except ValueError:
+                label = int(parts[-2] if corner_case else parts[-1])
+                cc = int(parts[-1]) if corner_case else 0
+            except ValueError as e:
                 continue
-            examples.append(PairExample(parts[0], parts[1], label, i))
+            examples.append(PairExample(parts[0], parts[1], label, i, cc, ValidationData()))
             if limit and len(examples) >= limit:
                 break
     return examples

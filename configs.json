@@ -902,4 +902,12 @@
   "trainset": "data/wdc/cameras/title_description_brand_specTableContent/train.txt.xlarge",
   "validset": "data/wdc/cameras/title_description_brand_specTableContent/valid.txt.xlarge",
   "testset": "data/wdc/cameras/title_description_brand_specTableContent/test.txt"
+},
+{
+  "name": "wdc_all_cc",
+  "task_type": "classification",
+  "vocab": ["0", "1"],
+  "trainset": "data/wdc/all/wdc_cc/wdcmd_cc_train.txt",
+  "validset": "data/wdc/all/wdc_cc/wdcmd_cc_val.txt",
+  "testset": "data/wdc/all/wdc_cc/wdcmd_cc_test.txt"  
 }]
