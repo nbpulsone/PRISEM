@@ -146,6 +146,12 @@ def energy_summary(validation_energy: Optional[Dict[str, Dict[str, float]]] = No
     for model, measurements in validation_energy.items():
         report[f"validation {model} total inference energy (J)"] = measurements["total_energy_j"]
         report[f"avg validation {model} pair inference energy (J)"] = measurements["avg_energy_per_pair_j"]
+        for class_name in ("corner", "non_corner"):
+            class_measurements = measurements.get(class_name)
+            if isinstance(class_measurements, dict):
+                class_label = "corner" if class_name == "corner" else "non-corner"
+                report[f"validation {model} {class_label} total inference energy (J)"] = class_measurements["total_energy_j"]
+                report[f"avg validation {model} {class_label} pair inference energy (J)"] = class_measurements["avg_energy_per_pair_j"]
 
     # PRINT READABLE SUMMARY
     print("\n================ ENERGY SUMMARY ================")
@@ -203,6 +209,12 @@ def energy_summary(validation_energy: Optional[Dict[str, Dict[str, float]]] = No
                 f"  {model.upper()} average per pair: "
                 f"{measurements['avg_energy_per_pair_j']:.6f} J"
             )
+            for class_name in ("corner", "non_corner"):
+                class_measurements = measurements.get(class_name)
+                if isinstance(class_measurements, dict):
+                    class_label = "corner" if class_name == "corner" else "non-corner"
+                    print(f"  {model.upper()} {class_label} total: "f"{class_measurements['total_energy_j']:.3f} J")
+                    print(f"  {model.upper()} {class_label} average per pair: "f"{class_measurements['avg_energy_per_pair_j']:.6f} J")
 
     print("=================================================\n")
 

@@ -44,7 +44,7 @@ import torch
 import pynvml
 import time
 
-from prisem.allocation.knapsack import solve_ukp
+from prisem.allocation.knapsack import solve_ukp, solve_cc_mckp
 from prisem.data_utils import read_ditto_file
 import prisem.energy_utils as energy_utils
 from prisem.eval_utils import binary_metrics, summarize_method
@@ -200,16 +200,58 @@ def run_validation(args, config, rf_model):
                 [example.label for example in method_examples],
                 predictions,
             )
+            corner_examples = [example for example in method_examples if example.cc == 1]
+            non_corner_examples = [example for example in method_examples if example.cc == 0]
+
+            corner_predictions = [
+                prediction
+                for example, prediction in zip(method_examples, predictions)
+                if example.cc == 1
+            ]
+            non_corner_predictions = [
+                prediction
+                for example, prediction in zip(method_examples, predictions)
+                if example.cc == 0
+            ]
+            corner_metrics = binary_metrics(
+                [example.label for example in corner_examples],
+                corner_predictions,
+            )
+            non_corner_metrics = binary_metrics(
+                [example.label for example in non_corner_examples],
+                non_corner_predictions,
+            )
             validation_metrics[method] = {
                 "n": len(method_examples),
                 "f1": metrics["f1"],
+                "corner": {
+                    "n": len(corner_examples),
+                    "f1": corner_metrics["f1"],
+                    "metrics": corner_metrics,
+                },
+                "non_corner": {
+                    "n": len(non_corner_examples),
+                    "f1": non_corner_metrics["f1"],
+                    "metrics": non_corner_metrics,
+                },
             }
             energy_model = "plm" if method == "ditto" else method
+            average_energy = (
+                total_energy_j / len(method_examples) if method_examples else 0.0
+            )
             validation_energy[energy_model] = {
                 "total_energy_j": total_energy_j,
-                "avg_energy_per_pair_j": (
-                    total_energy_j / len(method_examples) if method_examples else 0.0
-                ),
+                "avg_energy_per_pair_j": average_energy,
+                "corner": {
+                    "n": len(corner_examples),
+                    "total_energy_j": average_energy * len(corner_examples),
+                    "avg_energy_per_pair_j": average_energy,
+                },
+                "non_corner": {
+                    "n": len(non_corner_examples),
+                    "total_energy_j": average_energy * len(non_corner_examples),
+                    "avg_energy_per_pair_j": average_energy,
+                },
             }
     finally:
         energy_utils.energy_info.update(original_energy_info)
@@ -271,6 +313,74 @@ def run_alloc_inference(args, config, run_tag, rf_model, alloc='uniform', valida
             ukp_costs[method] = average_energy
         costs = ukp_costs
         return solve_ukp(args, examples, methods, costs, run_tag, matchers, values)
+
+    if alloc == 'cc_mckp':
+        validation_metrics = validation_metrics or {}
+        validation_energy = validation_energy or {}
+        values = {"sim": {"corner": 0.0, "non_corner": 0.0}}
+        cc_mckp_costs = {"sim": 0.0}
+
+        for method in methods:
+            if method == "sim":
+                continue
+            energy_method = "plm" if method == "ditto" else method
+            metrics = validation_metrics.get(method)
+            energy = validation_energy.get(energy_method)
+
+            corner_metrics = metrics.get("corner")
+            non_corner_metrics = metrics.get("non_corner")
+            if not isinstance(corner_metrics, dict) or not isinstance(non_corner_metrics, dict):
+                raise ValueError(
+                    f"CC-MCKP requires corner and non-corner validation F1 for {method}."
+                )
+            if corner_metrics.get("n", 0) <= 0 or non_corner_metrics.get("n", 0) <= 0:
+                raise ValueError(
+                    f"CC-MCKP requires non-empty corner and non-corner validation "
+                    f"sets for {method}."
+                )
+
+            corner_f1 = float(corner_metrics["f1"])
+            non_corner_f1 = float(non_corner_metrics["f1"])
+            corner_energy = energy.get("corner")
+            non_corner_energy = energy.get("non_corner")
+            if not isinstance(corner_energy, dict) or not isinstance(non_corner_energy, dict):
+                raise ValueError(
+                    f"CC-MCKP requires corner and non-corner validation energy for "
+                    f"{method}."
+                )
+            corner_average_energy = float(
+                corner_energy["avg_energy_per_pair_j"]
+            )
+            non_corner_average_energy = float(
+                non_corner_energy["avg_energy_per_pair_j"]
+            )
+
+            for label, f1 in (
+                ("corner", corner_f1),
+                ("non-corner", non_corner_f1),
+            ):
+                if not math.isfinite(f1) or not 0.0 <= f1 <= 1.0:
+                    raise ValueError(
+                        f"Invalid {label} validation F1 for {method}: {f1}."
+                    )
+            for label, average_energy in (
+                ("corner", corner_average_energy),
+                ("non-corner", non_corner_average_energy),
+            ):
+                if not math.isfinite(average_energy) or average_energy < 0.0:
+                    raise ValueError(
+                        f"CC-MCKP requires non-negative finite {label} validation "
+                        f"energy per pair for {method}; got {average_energy} J."
+                    )
+
+            values[method] = {
+                "corner": corner_f1,
+                "non_corner": non_corner_f1,
+            }
+            average_energy = (corner_average_energy + non_corner_average_energy) / 2.0
+            cc_mckp_costs[method] = average_energy
+        costs = cc_mckp_costs
+        return solve_cc_mckp(args, examples, methods, costs, run_tag, matchers, values)
 
     # parse allocation strategy and allocate pairs accordingly
     if alloc in {"conf", "confidence"}:
@@ -373,7 +483,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--methods", type=str, default="rf,ditto,llm")
     parser.add_argument("--budget", type=int, default=1000)
     parser.add_argument("--costs", type=str, default="sim:0,rf:1,ditto:2,llm:3")
-    parser.add_argument("--allocation", choices=["uniform", "conservative", "greedy", "conf", "confidence", "ukp"], default="uniform")
+    parser.add_argument("--allocation", choices=["uniform", "conservative", "greedy", "conf", "confidence", "ukp", "cc_mckp"], default="uniform")
     parser.add_argument("--conf_promote_rates", type=str, default="0.50,0.25",
         help=(
             "Comma-separated promotion fractions between consecutive "
