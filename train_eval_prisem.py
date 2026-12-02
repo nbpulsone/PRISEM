@@ -44,8 +44,8 @@ import torch
 import pynvml
 import time
 
-from prisem.allocation.knapsack import solve_ukp, solve_cc_mckp
-from prisem.data_utils import read_ditto_file
+from prisem.allocation.knapsack import solve_ukp, solve_cc_mckp, solve_sim_mckp
+from prisem.data_utils import read_ditto_file, token_set
 import prisem.energy_utils as energy_utils
 from prisem.eval_utils import binary_metrics, summarize_method
 from prisem.registry import build_matcher_registry
@@ -134,6 +134,7 @@ def run_validation(args, config, rf_model):
 
     _, validset, _ = prepare_ditto_files(config, args)
     examples = read_ditto_file(validset)
+    validation_examples = examples#[:500]
     matchers = build_matcher_registry(args, config, rf_model)
 
     original_energy_info = energy_utils.energy_info.copy()
@@ -152,7 +153,7 @@ def run_validation(args, config, rf_model):
         for method in methods:
             if method not in matchers:
                 raise ValueError(f"Unknown validation matcher: {method}")
-            method_examples = examples[:500] # if method == "llm" else examples
+            method_examples = validation_examples
             if not method_examples:
                 predictions = []
                 total_energy_j = 0.0
@@ -264,7 +265,7 @@ def run_validation(args, config, rf_model):
         energy_utils.llm_pair_inference_energy[:] = original_llm_pair_energy
         energy_utils.llm_pair_inference_time[:] = original_llm_pair_time
 
-    return validation_metrics, validation_energy, examples
+    return validation_metrics, validation_energy, validation_examples
 
 
 # ----------------------------- Allocation ------------------------------------
@@ -384,6 +385,89 @@ def run_alloc_inference(args, config, run_tag, rf_model, alloc='uniform', valida
         costs = cc_mckp_costs
         return solve_cc_mckp(args, examples, methods, costs, run_tag, matchers, values)
 
+    if alloc == 'sim_mckp':
+        validation_metrics = validation_metrics or {}
+        validation_energy = validation_energy or {}
+        if args.sim_mckp_k <= 0:
+            raise ValueError(f"SIM-MCKP k must be positive; got {args.sim_mckp_k}.")
+
+        correct_fields = {"rf": "rf_correct", "ditto": "plm_correct", "llm": "llm_correct",}
+        values = []
+        sim_mckp_costs = {"sim": 0.0}
+        paid_methods = [method for method in methods if method != "sim"]
+        
+        if not paid_methods:
+            return solve_sim_mckp(args, examples, methods, sim_mckp_costs, run_tag, matchers, [{} for _ in examples])
+        
+        if not validation_pairs:
+            raise ValueError("SIM-MCKP requires a non-empty validation set.")
+
+        for method in paid_methods:
+            if method not in correct_fields:
+                raise ValueError(f"Unknown SIM-MCKP matcher: {method}")
+            
+            metrics = validation_metrics.get(method)
+            if not isinstance(metrics, dict) or metrics.get("n", 0) <= 0:
+                raise ValueError(f"SIM-MCKP requires non-empty validation results for {method}.")
+            
+            energy_method = "plm" if method == "ditto" else method
+            energy = validation_energy.get(energy_method)
+            
+            if (not isinstance(energy, dict) or "avg_energy_per_pair_j" not in energy):
+                raise ValueError(f"SIM-MCKP requires validation energy for {method}.")
+            
+            average_energy = float(energy["avg_energy_per_pair_j"])
+            
+            if not math.isfinite(average_energy) or average_energy < 0.0:
+                raise ValueError(f"SIM-MCKP requires non-negative finite validation energy per pair for {method}; got {average_energy} J.")
+            
+            sim_mckp_costs[method] = average_energy
+
+        def pair_similarity(left_tokens, right_tokens):
+            intersection = len(left_tokens & right_tokens)
+            union = len(left_tokens | right_tokens)
+            if not union:
+                return 1.0
+            return intersection / union
+
+        validation_tokens = [(token_set(pair.left), token_set(pair.right)) for pair in validation_pairs]
+
+        k = min(args.sim_mckp_k, len(validation_pairs))
+
+        for i, example in enumerate(examples):
+            left_tokens = token_set(example.left)
+            right_tokens = token_set(example.right)
+            similarities = []
+            for validation_index, validation_pair in enumerate(validation_pairs):
+                validation_left, validation_right = validation_tokens[validation_index]
+                
+                similarity = max(
+                    (pair_similarity(left_tokens, validation_left) + pair_similarity(right_tokens, validation_right)) / 2.0,
+                    (pair_similarity(left_tokens, validation_right) + pair_similarity(right_tokens, validation_left)) / 2.0,
+                )
+                
+                similarities.append((similarity, validation_index, validation_pair))
+           
+            nearest = sorted(similarities, key=lambda item: (-item[0], item[1]))[:k]
+
+            pair_values = {}
+            for method in paid_methods:
+                correct_field = correct_fields[method]
+                labels = [pair.label for _, _, pair in nearest]
+                predictions = [
+                    pair.label
+                    if getattr(pair.validation_data, correct_field)
+                    else 1 - pair.label
+                    for _, _, pair in nearest
+                ]
+                pair_values[method] = binary_metrics(labels, predictions)["f1"]
+            values.append(pair_values)
+
+            if i % 100 == 0:
+                print(f"pair {i}: nearest similarity={nearest[0][0]:.4f}, rewards={pair_values}")
+
+        return solve_sim_mckp(args, examples, methods, sim_mckp_costs, run_tag, matchers, values)
+
     # parse allocation strategy and allocate pairs accordingly
     if alloc in {"conf", "confidence"}:
         # confidence calculates results directly since it has to perform inference across methods sequentially
@@ -485,7 +569,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--methods", type=str, default="rf,ditto,llm")
     parser.add_argument("--budget", type=int, default=1000)
     parser.add_argument("--costs", type=str, default="sim:0,rf:1,ditto:2,llm:3")
-    parser.add_argument("--allocation", choices=["uniform", "conservative", "greedy", "conf", "confidence", "ukp", "cc_mckp"], default="uniform")
+    parser.add_argument("--allocation", choices=["uniform", "conservative", "greedy", "conf", "confidence", "ukp", "cc_mckp", "sim_mckp"], default="uniform")
+    parser.add_argument("--sim_mckp_k", type=int, default=25)
     parser.add_argument("--conf_promote_rates", type=str, default="0.50,0.25",
         help=(
             "Comma-separated promotion fractions between consecutive "
@@ -560,7 +645,7 @@ def main() -> None:
     validation_pairs = []
     validation_metrics = {}
     validation_energy = {}
-    if hp.allocation in ["ukp", "cc_mckp"]:
+    if hp.allocation in ["ukp", "cc_mckp", "sim_mckp"]:
         print("=== Running matcher validation ===", flush=True)
         validation_metrics, validation_energy, validation_pairs = run_validation(hp, config, rf_model)
         print(json.dumps(validation_metrics, indent=2), flush=True)

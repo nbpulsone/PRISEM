@@ -1,4 +1,5 @@
 import json
+import math
 import os
 
 from ortools.linear_solver import pywraplp
@@ -235,6 +236,125 @@ def solve_cc_mckp(args, examples, methods, costs, run_tag, matchers, values):
 
     if args.predictions_out:
         os.makedirs(os.path.dirname(os.path.abspath(args.predictions_out)), exist_ok=True,)
+        with open(args.predictions_out, "w", encoding="utf-8") as output_file:
+            for row in all_rows:
+                output_file.write(json.dumps(row) + "\n")
+
+    return result
+
+
+def solve_sim_mckp(args, examples, methods, costs, run_tag, matchers, values):
+    inference_methods = list(methods)
+    if "sim" not in inference_methods:
+        inference_methods.append("sim")
+
+    paid_methods = [method for method in inference_methods if method != "sim"]
+    if len(examples) != len(values):
+        raise ValueError("SIM-MCKP requires one matcher reward mapping for every test pair.")
+
+    capacity = max(0, args.budget)
+    
+    solver = pywraplp.Solver.CreateSolver("CBC")
+    if solver is None:
+        raise RuntimeError("OR-Tools could not create the CBC solver.")
+
+    choices = []
+    objective = solver.Objective()
+    total_cost = []
+    for pair_index, pair_values in enumerate(values):
+        pair_choices = {}
+        for method in paid_methods:
+            if method not in costs or method not in pair_values:
+                raise ValueError(f"SIM-MCKP is missing a cost or reward for {method}.")
+            cost = float(costs[method])
+            reward = float(pair_values[method])
+            if not math.isfinite(cost) or cost < 0.0:
+                raise ValueError(
+                    f"SIM-MCKP requires non-negative finite cost for {method}; "
+                    f"got {cost}."
+                )
+            if not math.isfinite(reward) or not 0.0 <= reward <= 1.0:
+                raise ValueError(f"Invalid SIM-MCKP reward for {method} on pair {pair_index}: {reward}.")
+
+            choice = solver.BoolVar(f"pair_{pair_index}_{method}")
+            pair_choices[method] = choice
+            objective.SetCoefficient(choice, reward)
+            total_cost.append(cost * choice)
+
+        if pair_choices:
+            solver.Add(sum(pair_choices.values()) <= 1)
+        choices.append(pair_choices)
+
+    if total_cost:
+        solver.Add(sum(total_cost) <= capacity)
+    objective.SetMaximization()
+
+    status = solver.Solve()
+    if status != pywraplp.Solver.OPTIMAL:
+        raise RuntimeError(f"OR-Tools similarity MCKP solver failed with status {status}.")
+
+    allocation = {method: 0 for method in inference_methods}
+    allocation_by_pair = {}
+    for example, pair_choices in zip(examples, choices):
+        selected_method = "sim"
+        for method, choice in pair_choices.items():
+            if choice.solution_value() > 0.5:
+                selected_method = method
+                break
+        allocation[selected_method] += 1
+        allocation_by_pair[str(example.index)] = selected_method
+
+    if sum(allocation.values()) != len(examples):
+        raise RuntimeError("SIM-MCKP allocation did not cover all test pairs exactly once.")
+
+    print(f"\n\nSIM-MCKP allocation result: {allocation}")
+
+    all_rows = []
+    by_method = {}
+    for method in inference_methods:
+        shard = [example for example in examples if allocation_by_pair[str(example.index)] == method]
+        
+        if not shard:
+            by_method[method] = summarize_method(all_rows, method, unit_cost=costs.get(method, 0))
+            continue
+        
+        if method not in matchers:
+            raise ValueError(f"Unknown matcher: {method}")
+
+        predictions = matchers[method]["predict"](shard)
+
+        if len(predictions) != len(shard):
+            raise RuntimeError(f"{method} returned {len(predictions)} predictions for {len(shard)} test examples.")
+        
+        for example, prediction in zip(shard, predictions):
+            all_rows.append({"index": example.index, "method": method, "label": example.label, "pred": prediction})
+
+        by_method[method] = summarize_method(all_rows, method, unit_cost=costs.get(method, 0))
+
+    all_rows.sort(key=lambda row: row["index"])
+    
+    result = {
+        "task": args.task,
+        "run_tag": run_tag,
+        "allocation_policy": "sim_mckp",
+        "budget": args.budget,
+        "cost_unit": "joules_per_pair",
+        "num_predicted": len(all_rows),
+        "cost_profile": costs,
+        "total_cost": sum(
+            method_result["cost"] for method_result in by_method.values()
+        ),
+        "allocation": allocation,
+        # "allocation_by_pair": allocation_by_pair,
+        "by_method": by_method,
+        "overall": binary_metrics(
+            [row["label"] for row in all_rows],
+            [row["pred"] for row in all_rows],
+        ),
+    }
+
+    if args.predictions_out:
+        os.makedirs(os.path.dirname(os.path.abspath(args.predictions_out)), exist_ok=True)
         with open(args.predictions_out, "w", encoding="utf-8") as output_file:
             for row in all_rows:
                 output_file.write(json.dumps(row) + "\n")
